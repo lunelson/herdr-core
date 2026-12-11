@@ -523,6 +523,22 @@ impl Core {
         let (status, turn, reported) = self
             .type_in(id, quiet(), true, |st, t| {
                 let word = state_word(t);
+                // `settled` refuses a blocked program as a mismatch, even with --force.
+                let settled = matches!(word.as_deref(), Some("idle" | "done"));
+                let mismatch = |want: &str| {
+                    RpcError::new(
+                        "status_mismatch",
+                        format!(
+                            "{} is {}, not {want}",
+                            crate::terminals::address(id),
+                            word.as_deref().unwrap_or("silent")
+                        ),
+                        "nothing was typed",
+                    )
+                };
+                if only_if == Some("settled") && !settled {
+                    return Err(mismatch("settled"));
+                }
                 if word.as_deref() == Some("blocked") && !force {
                     return Err(RpcError::new(
                         "blocked",
@@ -538,17 +554,10 @@ impl Core {
                     ));
                 }
                 if let Some(want) = only_if
+                    && want != "settled"
                     && word.as_deref() != Some(want)
                 {
-                    return Err(RpcError::new(
-                        "status_mismatch",
-                        format!(
-                            "{} is {}, not {want}",
-                            crate::terminals::address(id),
-                            word.as_deref().unwrap_or("silent")
-                        ),
-                        "nothing was typed",
-                    ));
+                    return Err(mismatch(want));
                 }
                 let screen = st.screens.get(&id).expect("live terminal has a screen");
                 // A template may say how its agent submits (default: Enter after 200 ms).

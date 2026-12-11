@@ -141,6 +141,8 @@ pub fn word<T: clap::ValueEnum>(v: &T) -> String {
 pub enum IdleOrWorking {
     Idle,
     Working,
+    // At rest: `idle` or `done`. A plain comment keeps the schema a bare enum.
+    Settled,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, clap::ValueEnum, Serialize, Deserialize, JsonSchema)]
@@ -578,7 +580,7 @@ pub struct SendParams {
     #[arg(long)]
     #[serde(default)]
     pub force: bool,
-    /// Only type if the status is exactly this.
+    /// Only type if the status is this right before typing (`settled`: idle or done).
     #[arg(long = "if", value_name = "STATUS")]
     #[serde(rename = "if")]
     pub only_if: Option<IdleOrWorking>,

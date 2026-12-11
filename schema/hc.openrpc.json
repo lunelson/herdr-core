@@ -417,7 +417,8 @@
       "IdleOrWorking": {
         "enum": [
           "idle",
-          "working"
+          "working",
+          "settled"
         ],
         "type": "string"
       },
@@ -3875,7 +3876,7 @@
           }
         },
         {
-          "description": "Only type if the status is exactly this.",
+          "description": "Only type if the status is this right before typing (`settled`: idle or done).",
           "name": "if",
           "required": false,
           "schema": {
@@ -3887,7 +3888,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only type if the status is exactly this."
+            "description": "Only type if the status is this right before typing (`settled`: idle or done)."
           }
         },
         {

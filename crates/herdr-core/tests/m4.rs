@@ -154,6 +154,89 @@ fn send_refuses_a_blocked_program_and_checks_status_atomically() {
 }
 
 #[test]
+fn send_if_settled_types_only_into_an_idle_or_done_program() {
+    let s = session();
+    // Each `s=<report>` line it reads becomes its next status.
+    let agent = run(
+        &s,
+        "stty -echo; r state=idle; while read -r l; do echo got:$l; case $l in s=*) r \"state=${l#s=}\";; esac; done",
+    );
+    let silent = run(&s, "stty -echo; while read -r l; do echo got:$l; done");
+    wait_until("idle", || status(&s, &agent) == "idle");
+    s.json(&["send", "--if", "settled", &agent, "s=done"]);
+    wait_until("done", || status(&s, &agent) == "done");
+    s.json(&["send", "--if", "settled", &agent, "at-done"]);
+    shows(&s, &agent, "got:at-done");
+    for (report, word) in [("working", "working"), ("error", "error"), ("blocked:kind=permission", "blocked")] {
+        s.json(&["send", "--force", &agent, &format!("s={report}")]);
+        wait_until(word, || status(&s, &agent) == word);
+        for force in [false, true] {
+            let text = format!("nope-{word}-{force}");
+            let mut args = vec!["send", "--if", "settled", &agent, &text];
+            if force {
+                args.push("--force");
+            }
+            let (code, err) = s.err(&args);
+            assert_eq!((code, err["error"]["kind"].as_str()), (10, Some("status_mismatch")), "{err}");
+            assert!(err["error"]["message"].as_str().unwrap().ends_with(&format!("is {word}, not settled")), "{err}");
+            assert_eq!(err["error"]["hint"], "nothing was typed", "{err}");
+        }
+    }
+    let (code, err) = s.err(&["send", "--if", "settled", &silent, "nope-silent"]);
+    assert_eq!((code, err["error"]["kind"].as_str()), (10, Some("status_mismatch")), "{err}");
+    assert!(err["error"]["message"].as_str().unwrap().ends_with("is silent, not settled"), "{err}");
+    // The old words keep their meaning, and blocked still wins over them without --force.
+    let (code, err) = s.err(&["send", "--if", "idle", &agent, "nope-old"]);
+    assert_eq!((code, err["error"]["kind"].as_str()), (9, Some("blocked")), "{err}");
+    for (t, after) in [(&agent, "s=idle"), (&silent, "after")] {
+        s.json(&["send", "--force", t, after]);
+        shows(&s, t, &format!("got:{after}"));
+        assert!(!text(&s, t).contains("nope"), "a refused send typed into {t}");
+    }
+    wait_until("idle again", || status(&s, &agent) == "idle");
+    s.json(&["send", "--if", "settled", &agent, "at-idle"]);
+    shows(&s, &agent, "got:at-idle");
+}
+
+#[test]
+fn send_if_settled_checks_status_after_the_draft_wait() {
+    let mut s = session();
+    s.env.push(("HC_DRAFT_MS".into(), "5000".into()));
+    let t = run(
+        &s,
+        &format!(
+            "stty -echo; r state=done; while [ ! -e {}/go ]; do sleep 0.02; done; r state=working; \
+             while read -r l; do echo got:$l; done",
+            s.root.display()
+        ),
+    );
+    wait_until("done", || status(&s, &t) == "done");
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"hey");
+    let sender = {
+        let mut cmd = s.cmd();
+        cmd.args(["send", "--if", "settled", &t, "nope"]);
+        std::thread::spawn(move || cmd.output().unwrap())
+    };
+    // It is held by the draft while the program still says done...
+    std::thread::sleep(Duration::from_millis(900));
+    assert!(!sender.is_finished(), "did not wait for the draft");
+    assert_eq!(status(&s, &t), "done");
+    // ...and a turn starts before the person clears it.
+    std::fs::write(s.root.join("go"), "").unwrap();
+    wait_until("working", || status(&s, &t) == "working");
+    person.typed(b"\x7f\x7f\x7f");
+    let out = sender.join().unwrap();
+    assert!(!out.status.success(), "typed into a working program");
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "status_mismatch", "{err}");
+    assert_eq!(err["error"]["hint"], "nothing was typed", "{err}");
+    s.json(&["send", &t, "after"]);
+    shows(&s, &t, "got:after");
+    assert!(!text(&s, &t).contains("nope"), "a refused send typed");
+}
+
+#[test]
 fn agents_wait_for_a_person_to_pause() {
     let s = session();
     let t = s.json(&["run", "--bg", "sh", "-c", BYTES])["address"].as_str().unwrap().to_string();

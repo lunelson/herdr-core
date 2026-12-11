@@ -126,7 +126,7 @@ fn note(t: &Terminal, address: &str, last: &[String], max_bytes: Option<usize>) 
         let how = match (t.exit_code, t.signal) {
             (Some(code), _) => format!("exit {code}"),
             (_, Some(sig)) => format!("signal {sig}"),
-            _ => t.reason.clone().unwrap_or_else(|| "ended".into()),
+            _ => t.reason.as_ref().map_or_else(|| "ended".into(), |r| r.as_str().to_string()),
         };
         (format!("exited ({how})"), "Read")
     };
@@ -401,6 +401,7 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reason::Reason;
     use crate::terminals::{NewTerminal, Registry};
 
     #[test]
@@ -431,7 +432,7 @@ mod tests {
         );
         t.status.as_mut().unwrap().msg.clear();
         assert_eq!(note(t, "t1", &[], None), "<hc>t1 reviewer hit an error. See: hc read t1</hc>");
-        r.finish(id, Some(3), None, "exited", 1);
+        r.finish(id, Some(3), None, Reason::Exited, 1);
         assert_eq!(
             note(&r.terminals[&id], "vps/t1", &[], Some(crate::remote::MAX_AFAR_NOTE_BYTES)),
             "<hc>vps/t1 reviewer exited (exit 3). Read: hc read vps/t1</hc>"
@@ -448,7 +449,7 @@ mod tests {
     fn long_exit_note_trims_output_from_front_and_keeps_identity_diagnostic_and_read_hint() {
         let mut r = Registry::default();
         let id = r.create(NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
-        r.finish(id, Some(1), None, "exited", 1);
+        r.finish(id, Some(1), None, Reason::Exited, 1);
         let mut lines: Vec<String> = (1..=20).map(|i| format!("early-{i:02}: {}", "x".repeat(240))).collect();
         lines.push("FINAL DIAGNOSTIC: build failed at main.rs:42".into());
         // Local parent (`None`): keeps all lines under existing line-count/width limits without 4 KiB trimming.
@@ -492,10 +493,10 @@ mod tests {
         assert!(!can_take_note(t));
         t.status = Some(idle.clone());
         assert!(can_take_note(t));
-        for reason in ["signaled", "spawn_pending"] {
+        for reason in [Reason::Signaled, Reason::SpawnPending] {
             t.pid = None;
-            t.reason = Some(reason.into());
-            assert!(!can_take_note(t), "{reason}: typing would fail, and the delivery loop would retry at once");
+            t.reason = Some(reason.clone());
+            assert!(!can_take_note(t), "{reason:?}: typing would fail, and the delivery loop would retry at once");
         }
         t.pid = Some(43);
         t.reason = None;

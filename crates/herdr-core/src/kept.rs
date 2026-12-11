@@ -1,5 +1,6 @@
 //! Lost kept terminals stay live without a holder until recovery starts.
 use crate::holder_proto as proto;
+use crate::reason::Reason;
 use crate::runtime::{Core, now_ms};
 use crate::terminals::{KEEP_RETRY_MS, Terminal};
 use std::io::{self, Write};
@@ -32,12 +33,22 @@ const RESUMING: &[u8] = b"\x1b[0m\r\n\x1b[2m-- the program above ended; starting
 /// How long a restart waits for its recorded program to be gone before giving up on resuming it.
 const OWNER_EXIT_MS: u64 = 5000;
 
-/// A restarted terminal's recorded program is still running (it exits after the
-/// root it ran under): resuming it now would run it twice, so wait a moment.
-fn owner_lingers(t: &Terminal, now: u64) -> bool {
-    t.reason.as_deref() == Some("restarting")
-        && now < t.restart_after_ms + OWNER_EXIT_MS
-        && t.resume.as_ref().is_some_and(crate::resume::Resume::owner_alive)
+/// What a restart does about its recorded program, which exits after the root it
+/// ran under: starting it again while it runs would run it twice.
+#[derive(Debug, PartialEq)]
+enum Owner {
+    Gone,
+    Exiting,
+    Stuck,
+}
+
+/// `running`: it still runs; `since`: when the restart began.
+fn owner_wait(running: bool, now: u64, since: u64) -> Owner {
+    match (running, now >= since + OWNER_EXIT_MS) {
+        (false, _) => Owner::Gone,
+        (true, false) => Owner::Exiting,
+        (true, true) => Owner::Stuck,
+    }
 }
 
 impl Core {
@@ -48,13 +59,13 @@ impl Core {
         }
         t.holder = None;
         t.pid = None;
-        if st.killing.contains(&id) || !t.keep || t.reason.as_deref().is_none_or(|r| r == "spawn_pending") {
-            let reason = match t.reason.as_deref() {
-                Some("restarting") => "spawn_failed".into(),
-                Some(r) if r != "spawn_pending" => r.to_string(),
-                _ => "holder_lost".into(),
+        if st.killing.contains(&id) || !t.keep || t.reason.as_ref().is_none_or(|r| *r == Reason::SpawnPending) {
+            let reason = match t.reason.clone() {
+                Some(Reason::Restarting) => Reason::SpawnFailed,
+                Some(r) if r != Reason::SpawnPending => r,
+                _ => Reason::HolderLost,
             };
-            self.record_finish(st, id, proto::Exit { code: None, signal: None }, &reason);
+            self.record_finish(st, id, proto::Exit { code: None, signal: None }, reason);
         } else {
             t.schedule_restart(now_ms());
         }
@@ -93,14 +104,26 @@ impl Core {
             return;
         }
         let now = now_ms();
-        let ids: Vec<u32> = st
-            .reg
-            .terminals
-            .values()
-            .filter(|t| t.is_live() && t.recovers() && t.holder.is_none() && (startup || t.restart_after_ms <= now))
-            .filter(|t| !owner_lingers(t, now))
-            .map(|t| t.id())
-            .collect();
+        let due =
+            |t: &&Terminal| t.is_live() && t.recovers() && t.holder.is_none() && (startup || t.restart_after_ms <= now);
+        let mut ids = Vec::new();
+        let mut stuck = Vec::new();
+        for t in st.reg.terminals.values().filter(due) {
+            let running = t.reason == Some(Reason::Restarting)
+                && t.resume.as_ref().is_some_and(crate::resume::Resume::owner_alive);
+            match owner_wait(running, now, t.restart_after_ms) {
+                Owner::Gone => ids.push(t.id()),
+                Owner::Exiting => {}
+                Owner::Stuck => stuck.push(t.id()), // starting the new one beside it is not an option
+            }
+        }
+        if !stuck.is_empty() {
+            for id in stuck {
+                self.record_finish(&mut st, id, proto::Exit { code: None, signal: None }, Reason::SpawnFailed);
+            }
+            self.save(&st);
+            self.changed.notify_waiters();
+        }
         for id in ids {
             let Some(holder) = st.current() else { break };
             let instance = holder.instance.clone();
@@ -186,7 +209,16 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
+    use super::{OWNER_EXIT_MS, Owner, owner_wait};
     use crate::terminals::{NewTerminal, Registry};
+
+    #[test]
+    fn a_restart_never_starts_beside_its_old_program_and_gives_up_after_a_while() {
+        assert_eq!(owner_wait(false, 0, 0), Owner::Gone);
+        assert_eq!(owner_wait(false, OWNER_EXIT_MS * 2, 0), Owner::Gone);
+        assert_eq!(owner_wait(true, OWNER_EXIT_MS - 1, 0), Owner::Exiting);
+        assert_eq!(owner_wait(true, OWNER_EXIT_MS, 0), Owner::Stuck);
+    }
 
     #[test]
     fn retries_back_off_forever_and_reset_only_after_a_stable_program() {

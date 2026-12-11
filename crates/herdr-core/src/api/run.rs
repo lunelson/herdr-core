@@ -217,7 +217,7 @@ async fn start<'a>(
             if keep {
                 let t = st.reg.terminals.get_mut(&id).expect("kept live record");
                 if t.pid.is_none() && t.reason.is_none() {
-                    t.reason = Some("spawn_pending".into());
+                    t.reason = Some(Reason::SpawnPending);
                     core.save(&st);
                 }
             } else {

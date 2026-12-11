@@ -1,6 +1,7 @@
 //! Terminal records: ids, names, labels, lifecycle facts and retention.
 //! Pure state, no IO; the core persists `Registry` as JSON.
 
+use crate::reason::Reason;
 use crate::rpc::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -45,7 +46,7 @@ pub struct Terminal {
     /// died), stopped_by_restart (nothing ran it any more after a restart),
     /// restarting (`terminal.restart` is starting it again), spawn_failed
     /// (a restart could not start it again).
-    pub reason: Option<String>,
+    pub reason: Option<Reason>,
     pub created_ms: u64,
     pub finished_ms: Option<u64>,
     /// "exact", or "inexact" after a core crash (older history may be missing).
@@ -157,12 +158,12 @@ impl Terminal {
     }
 
     pub(crate) fn program_lost(&self) -> bool {
-        self.is_live() && self.pid.is_none() && self.reason.as_deref().is_some_and(|r| r != "spawn_pending")
+        self.is_live() && self.pid.is_none() && self.reason.as_ref().is_some_and(|r| *r != Reason::SpawnPending)
     }
 
     /// Started again in place once its program is gone: kept, or restarted on request.
     pub(crate) fn recovers(&self) -> bool {
-        self.keep || self.reason.as_deref() == Some("restarting")
+        self.keep || self.reason == Some(Reason::Restarting)
     }
 
     pub fn check_program(&self) -> Result<(), RpcError> {
@@ -353,15 +354,19 @@ impl Registry {
             .ok_or_else(|| RpcError::new("not_found", format!("no terminal {local:?}"), "see `hc ls --all`"))
     }
 
-    pub fn finish(&mut self, id: u32, code: Option<i32>, signal: Option<i32>, reason: &str, now_ms: u64) {
+    pub fn finish(&mut self, id: u32, code: Option<i32>, signal: Option<i32>, reason: Reason, now_ms: u64) {
         if let Some(t) = self.terminals.get_mut(&id).filter(|t| t.is_live()) {
             // An asked-for restart is no crash: no backoff, and its resume record stays whole.
-            let restarting = reason == "restarting";
+            let restarting = reason == Reason::Restarting;
             let pending = restarting
                 || t.keep
                     && matches!(
                         reason,
-                        "holder_lost" | "stopped_by_restart" | "server_stop" | "host_shutdown" | "signaled"
+                        Reason::HolderLost
+                            | Reason::StoppedByRestart
+                            | Reason::ServerStop
+                            | Reason::HostShutdown
+                            | Reason::Signaled
                     );
             t.state = if pending { "live" } else { "finished" }.into();
             if let Some(f) = &t.foreground {
@@ -374,7 +379,7 @@ impl Registry {
                 t.holder = None;
             } else if pending {
                 if let Some(resume) = &mut t.resume {
-                    let drop_root = reason == "signaled"
+                    let drop_root = reason == Reason::Signaled
                         && signal.is_some_and(|signal| !crate::platform::resume_shutdown_signal(signal));
                     resume.lost(t.program_started_ms, now_ms, drop_root);
                 }
@@ -386,7 +391,7 @@ impl Registry {
             }
             t.exit_code = code;
             t.signal = signal;
-            t.reason = Some(reason.into());
+            t.reason = Some(reason);
             t.finished_ms = (!pending).then_some(now_ms);
             t.foreground = None;
         }
@@ -540,15 +545,21 @@ mod tests {
 
     #[test]
     fn keep_preserves_losses_without_retention_or_rm_but_exit_and_kill_are_final() {
-        for reason in
-            ["holder_lost", "stopped_by_restart", "host_shutdown", "server_stop", "signaled", "exited", "killed"]
-        {
+        for reason in [
+            Reason::HolderLost,
+            Reason::StoppedByRestart,
+            Reason::HostShutdown,
+            Reason::ServerStop,
+            Reason::Signaled,
+            Reason::Exited,
+            Reason::Killed,
+        ] {
             for keep in [false, true] {
                 let mut r = Registry::default();
                 let id = r.create(NewTerminal { keep, rm: true, ..new(None) }, 0).unwrap();
-                r.finish(id, Some(3), None, reason, 5);
-                let pending = keep && !matches!(reason, "exited" | "killed");
-                assert_eq!(r.terminals[&id].is_live(), pending, "{reason}, keep={keep}");
+                r.finish(id, Some(3), None, reason.clone(), 5);
+                let pending = keep && !matches!(reason, Reason::Exited | Reason::Killed);
+                assert_eq!(r.terminals[&id].is_live(), pending, "{reason:?}, keep={keep}");
                 assert_eq!(r.expired(RETAIN_MS * 5).is_empty(), pending);
                 assert_eq!(r.terminals[&id].finished_ms.is_none(), pending);
             }
@@ -561,7 +572,7 @@ mod tests {
             let mut r = Registry::default();
             let id = r.create(NewTerminal { keep, rm: true, ..new(None) }, 0).unwrap();
             r.terminals.get_mut(&id).unwrap().program_started_ms = Some(4);
-            r.finish(id, Some(0), None, "restarting", 5);
+            r.finish(id, Some(0), None, Reason::Restarting, 5);
             let t = &r.terminals[&id];
             assert!(t.is_live() && t.recovers() && t.keep == keep, "keep={keep}");
             assert_eq!((t.restart_after_ms, t.restart_delay_ms, t.pid, t.finished_ms), (5, 0, None, None));
@@ -574,7 +585,7 @@ mod tests {
         let mut r = Registry::default();
         let parent = r.create(new(None), 0).unwrap();
         let child = r.create(NewTerminal { parent: Some(address(parent)), ..new(None) }, 0).unwrap();
-        r.finish(child, Some(0), None, "exited", 0);
+        r.finish(child, Some(0), None, Reason::Exited, 0);
         r.terminals.get_mut(&child).unwrap().news = 2;
         assert!(r.expired(RETAIN_MS * 5).is_empty(), "unseen by a live parent");
         let c = r.terminals.get_mut(&child).unwrap();
@@ -584,7 +595,7 @@ mod tests {
         assert_eq!(r.expired(RETAIN_MS * 6 + 10), vec![child]);
         // Without a live parent, the day runs from the finish.
         r.terminals.get_mut(&child).unwrap().seen = 0;
-        r.finish(parent, Some(0), None, "exited", 0);
+        r.finish(parent, Some(0), None, crate::reason::Reason::Exited, 0);
         assert!(r.expired(RETAIN_MS + 10).contains(&child));
     }
 
@@ -593,7 +604,7 @@ mod tests {
         let mut r = Registry::default();
         let a = r.create(new(Some("w")), 0).unwrap();
         assert_eq!(r.create(new(Some("w")), 0).unwrap_err().kind, "name_taken");
-        r.finish(a, Some(0), None, "exited", 1);
+        r.finish(a, Some(0), None, crate::reason::Reason::Exited, 1);
         assert_eq!(r.resolve("w").unwrap(), a);
         let b = r.create(new(Some("w")), 2).unwrap();
         assert_eq!(r.resolve("w").unwrap(), b);
@@ -628,7 +639,7 @@ mod tests {
         let mut r = Registry::default();
         for i in 0..502u64 {
             let id = r.create(new(None), i).unwrap();
-            r.finish(id, Some(0), None, "exited", i);
+            r.finish(id, Some(0), None, crate::reason::Reason::Exited, i);
         }
         let live = r.create(new(None), 0).unwrap();
         assert_eq!(r.expired(1000), vec![1, 2]);

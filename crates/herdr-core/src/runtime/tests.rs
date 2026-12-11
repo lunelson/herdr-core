@@ -389,7 +389,7 @@ async fn a_wait_leaves_nothing_registered_however_it_ends() {
     let (done, quiet) = {
         let mut st = core.lock();
         let done = st.reg.create(new(), now_ms()).unwrap();
-        st.reg.finish(done, Some(0), None, "exited", now_ms());
+        st.reg.finish(done, Some(0), None, Reason::Exited, now_ms());
         (done, st.reg.create(new(), now_ms()).unwrap())
     };
     // Neither sends anything afterwards that would clear a stale registration.
@@ -434,7 +434,7 @@ async fn label_and_kill_reply_with_the_record_observed_before_flushing() {
                 .reg
                 .create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, now_ms())
                 .unwrap();
-            st.reg.finish(id, Some(0), None, "exited", now_ms());
+            st.reg.finish(id, Some(0), None, Reason::Exited, now_ms());
             core.save(&st);
             id
         };
@@ -525,14 +525,14 @@ async fn a_prepared_restart_survives_sigterm_and_rejects_stop() {
 #[test]
 fn host_shutdown_is_lost_without_overriding_explicit_actions() {
     for (killed, stopping, shutdown, expected) in [
-        (false, false, false, "exited"),
-        (false, false, true, "host_shutdown"),
-        (false, true, false, "server_stop"),
-        (false, true, true, "server_stop"),
-        (true, false, false, "killed"),
-        (true, false, true, "killed"),
-        (true, true, false, "killed"),
-        (true, true, true, "killed"),
+        (false, false, false, Reason::Exited),
+        (false, false, true, Reason::HostShutdown),
+        (false, true, false, Reason::ServerStop),
+        (false, true, true, Reason::ServerStop),
+        (true, false, false, Reason::Killed),
+        (true, false, true, Reason::Killed),
+        (true, true, false, Reason::Killed),
+        (true, true, true, Reason::Killed),
     ] {
         assert_eq!(finish_reason(killed, stopping, shutdown), expected);
     }

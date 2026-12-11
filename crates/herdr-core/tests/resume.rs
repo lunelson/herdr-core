@@ -35,7 +35,7 @@ case "$1" in
         fi
         printf '%s\0' "$(pwd -P)" "$OSC7577_TOKEN" "$@" > "$RESUME_PROOF"
         arm normal
-        echo RESUME_REARMED
+        echo "RESUME_REARMED PROBE=${HC_RESTART_PROBE-unset}"
         read -r line || :
         ;;
     *)
@@ -50,6 +50,10 @@ case "$1" in
         fi
         if [ "$1" = survive ]; then
             exec env -u HC_SCOPE sh -c 'trap "" HUP; touch "$RESUME_TRIGGER"; while [ ! -f "$RESUME_CLEARED" ]; do sleep 0.03; done' </dev/null >/dev/null 2>&1
+        fi
+        if [ "$1" = trap ]; then
+            trap 'touch "$RESUME_INITIAL.flushed"; exit 0' HUP TERM
+            while :; do sleep 1 & wait $! || :; done
         fi
         read -r line || :
         ;;
@@ -120,6 +124,23 @@ impl Fixture {
             ]
         };
         let t = run(s, &[["--keep", "--cwd", s.root.to_str().unwrap(), "--"].as_slice(), &argv].concat());
+        wait_until("report reached core", || text(s, &t).contains("REPORT_WRITTEN"));
+        t
+    }
+
+    /// The reporter run through the API, with a label and a caller override to keep.
+    fn start_api(&self, mode: &str, keep: bool) -> String {
+        let s = &self.session;
+        s.json(&["server", "start"]);
+        let r = s.connect().call(
+            1,
+            "terminal.run",
+            serde_json::json!({
+                "argv": [self.reporter, mode], "cwd": s.root, "keep": keep,
+                "labels": {"role": "probe"}, "env": {"HC_RESTART_PROBE": "kept"},
+            }),
+        );
+        let t = r["result"]["address"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
         wait_until("report reached core", || text(s, &t).contains("REPORT_WRITTEN"));
         t
     }
@@ -394,6 +415,68 @@ fn long_gone_owner_missing_cwd_missing_executable_and_kill() {
                 f.holder_loss(&t);
                 f.verify_shell(&t);
                 assert!(!s.root.join("resumed").exists());
+            });
+        }
+    });
+}
+
+#[test]
+fn restart_refuses_a_terminal_without_a_resume_record() {
+    let s = Session::new();
+    let t = run(&s, &["sleep", "100"]);
+    let pid = get(&s, &t)["pid"].as_i64().unwrap();
+    let (_, err) = s.err(&["restart", &t]);
+    assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
+    let after = get(&s, &t);
+    assert_eq!(
+        (&after["state"], after["pid"].as_i64(), &after["reason"]),
+        (&Value::from("live"), Some(pid), &Value::Null)
+    );
+    assert!(pid_alive(pid));
+}
+
+#[test]
+fn restart_resumes_in_place_twice_and_keeps_its_children_kept_or_not() {
+    if !can_resume() {
+        return;
+    }
+    std::thread::scope(|scope| {
+        for keep in [false, true] {
+            scope.spawn(move || {
+                let f = Fixture::new(bash());
+                let s = &f.session;
+                let t = f.start_api("trap", keep);
+                wait_until("saved command", || f.has_word(&t));
+                let child = run(s, &["--parent", &t, "sleep", "100"]);
+                let child_pid = get(s, &child)["pid"].as_i64().unwrap();
+                let before = get(s, &t);
+                let mut events = s.connect();
+                events.call(1, "events.subscribe", serde_json::json!({"terminal": t}));
+
+                let after = s.json(&["restart", &t]);
+                assert!(s.root.join("initial.flushed").exists(), "hangup came first, and it ended on its own");
+                let lost = next_event(&mut events, |e| e["params"]["type"] == "lost");
+                assert_eq!(lost["params"]["data"]["reason"], "restarting");
+                for key in ["address", "labels", "parent", "keep", "state", "created_ms"] {
+                    assert_eq!(after[key], before[key], "{key}");
+                }
+                assert!(after["reason"].is_null() && after["pid"].is_number() && after["pid"] != before["pid"]);
+                f.verify_resume(&t);
+                assert!(text(s, &t).contains("PROBE=kept"), "its caller environment came along");
+                assert_eq!(f.reg_record(&t)["restart_env"], serde_json::json!({"HC_RESTART_PROBE": "kept"}));
+                let kid = get(s, &child);
+                assert_eq!((&kid["state"], kid["pid"].as_i64()), (&Value::from("live"), Some(child_pid)));
+
+                // At once again, inside the crash-loop window: an asked-for restart is no crash.
+                wait_until("resumed program reported again", || f.has_word(&t));
+                fs::remove_file(s.root.join("resumed")).unwrap();
+                let again = s.json(&["restart", &t]);
+                assert!(again["reason"].is_null() && again["pid"].is_number() && again["pid"] != after["pid"]);
+                f.verify_resume(&t);
+                let kid = get(s, &child);
+                assert_eq!((&kid["state"], kid["pid"].as_i64()), (&Value::from("live"), Some(child_pid)));
+                assert!(pid_alive(child_pid));
+                assert_eq!(get(s, &t)["keep"], keep);
             });
         }
     });

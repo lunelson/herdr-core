@@ -42,7 +42,9 @@ pub struct Terminal {
     /// exited, killed, server_stop, host_shutdown (Windows
     /// is ending the session, including logout), signaled (a kept program
     /// died by signal without an exit code), holder_lost (its holder
-    /// died), stopped_by_restart (nothing ran it any more after a restart).
+    /// died), stopped_by_restart (nothing ran it any more after a restart),
+    /// restarting (`terminal.restart` is starting it again), spawn_failed
+    /// (a restart could not start it again).
     pub reason: Option<String>,
     pub created_ms: u64,
     pub finished_ms: Option<u64>,
@@ -156,6 +158,11 @@ impl Terminal {
 
     pub(crate) fn program_lost(&self) -> bool {
         self.is_live() && self.pid.is_none() && self.reason.as_deref().is_some_and(|r| r != "spawn_pending")
+    }
+
+    /// Started again in place once its program is gone: kept, or restarted on request.
+    pub(crate) fn recovers(&self) -> bool {
+        self.keep || self.reason.as_deref() == Some("restarting")
     }
 
     pub fn check_program(&self) -> Result<(), RpcError> {
@@ -348,16 +355,24 @@ impl Registry {
 
     pub fn finish(&mut self, id: u32, code: Option<i32>, signal: Option<i32>, reason: &str, now_ms: u64) {
         if let Some(t) = self.terminals.get_mut(&id).filter(|t| t.is_live()) {
-            let pending = t.keep
-                && matches!(
-                    reason,
-                    "holder_lost" | "stopped_by_restart" | "server_stop" | "host_shutdown" | "signaled"
-                );
+            // An asked-for restart is no crash: no backoff, and its resume record stays whole.
+            let restarting = reason == "restarting";
+            let pending = restarting
+                || t.keep
+                    && matches!(
+                        reason,
+                        "holder_lost" | "stopped_by_restart" | "server_stop" | "host_shutdown" | "signaled"
+                    );
             t.state = if pending { "live" } else { "finished" }.into();
             if let Some(f) = &t.foreground {
                 t.last_cwd = Some(f.cwd.clone());
             }
-            if pending {
+            if restarting {
+                t.restart_after_ms = now_ms;
+                t.program_started_ms = None;
+                t.pid = None;
+                t.holder = None;
+            } else if pending {
                 if let Some(resume) = &mut t.resume {
                     let drop_root = reason == "signaled"
                         && signal.is_some_and(|signal| !crate::platform::resume_shutdown_signal(signal));
@@ -537,6 +552,20 @@ mod tests {
                 assert_eq!(r.expired(RETAIN_MS * 5).is_empty(), pending);
                 assert_eq!(r.terminals[&id].finished_ms.is_none(), pending);
             }
+        }
+    }
+
+    #[test]
+    fn a_restart_is_pending_without_keep_or_backoff() {
+        for keep in [false, true] {
+            let mut r = Registry::default();
+            let id = r.create(NewTerminal { keep, rm: true, ..new(None) }, 0).unwrap();
+            r.terminals.get_mut(&id).unwrap().program_started_ms = Some(4);
+            r.finish(id, Some(0), None, "restarting", 5);
+            let t = &r.terminals[&id];
+            assert!(t.is_live() && t.recovers() && t.keep == keep, "keep={keep}");
+            assert_eq!((t.restart_after_ms, t.restart_delay_ms, t.pid, t.finished_ms), (5, 0, None, None));
+            assert!(r.expired(RETAIN_MS * 5).is_empty());
         }
     }
 

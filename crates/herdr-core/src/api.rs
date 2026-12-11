@@ -34,11 +34,13 @@ pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSI
 
 mod doc;
 mod put;
+mod restart;
 mod run;
 mod types;
 use doc::*;
 use put::*;
 pub use put::{begin_read, forget_puts};
+use restart::*;
 mod waiting;
 use run::*;
 pub(crate) use run::{child_env, not_stopping, tail, terminal_env, terminal_identity};
@@ -129,6 +131,9 @@ methods! { Ctx<'_>;
     "terminal.kill" => terminal_kill, TerminalParams => Public,
         "End the program: hangup, then terminate, then kill. Returns the observed result.",
         errors ["not_found", "machine_unknown", "unavailable", "denied"];
+    "terminal.restart" => terminal_restart, TerminalParams => Public,
+        "End the program (hangup, then terminate, then kill) and start it again in place from its OSC 7577 resume command, kept or not. Address, parent, labels, environment and children stay; streams end, reattach after restarted. Refuses a terminal without a resume command. Returns the observed result.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params", "spawn_failed", "denied"];
     "terminal.rm" => terminal_rm, TerminalParams => RemoveResult,
         "Remove a finished terminal.",
         errors ["not_found", "machine_unknown", "live", "unavailable", "denied"];
@@ -404,7 +409,8 @@ async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError>
             return Err(RpcError::invalid_params("only live terminals can be kept"));
         }
         t.keep = p.keep;
-        let lost = (!p.keep && t.holder.is_none()).then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
+        let lost = (!p.keep && !t.recovers() && t.holder.is_none())
+            .then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
         core.emit(&mut st, "keep", id, json!({"keep": p.keep}));
         if let Some(reason) = lost {
             core.record_finish(&mut st, id, proto::Exit { code: None, signal: None }, &reason);

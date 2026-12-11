@@ -89,6 +89,8 @@ pub struct State {
     pub holders: Vec<Link>,
     pub pending: HashMap<u32, oneshot::Sender<Result<crate::terminals::Terminal, String>>>,
     pub killing: HashSet<u32>,
+    /// Terminals `terminal.restart` is stopping, to start again in place.
+    pub restarting: HashSet<u32>,
     pub stopping: bool,
     pub machines: Vec<crate::machines::Machine>,
     /// The line to each machine, by its core id, and the task keeping it up.
@@ -368,8 +370,12 @@ impl Core {
         if !st.reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
             return;
         }
+        // A restart that a kill or another kind of end overtook is no restart.
+        let restarting = st.restarting.remove(&id) && reason == "exited";
         let reason = if st.killing.remove(&id) {
             "killed"
+        } else if restarting {
+            "restarting"
         } else if reason == "exited" && st.reg.terminals[&id].keep && exit.code.is_none() && exit.signal.is_some() {
             "signaled"
         } else {
@@ -479,9 +485,6 @@ impl Core {
 
     /// Hang up, then escalate. Returns once the program ended or KILL timed out.
     pub async fn kill(&self, ids: &[u32]) {
-        let all_done = |st: &State| {
-            ids.iter().all(|id| !st.reg.terminals.get(id).is_some_and(|t| t.is_live() && t.holder.is_some()))
-        };
         {
             let mut st = self.lock();
             for &id in ids {
@@ -507,16 +510,24 @@ impl Core {
             self.save(&st);
         }
         for (signal, wait) in [(signal::HUP, 500), (signal::TERM, 500), (signal::KILL, 2000)] {
-            {
-                let st = self.lock();
-                for &id in ids {
-                    self.signal(&st, id, signal);
-                }
-            }
-            if self.wait_for(Duration::from_millis(wait), all_done).await {
+            if self.signal_until_gone(ids, signal, wait).await {
                 return;
             }
         }
+    }
+
+    /// Signals each program once; returns whether all have ended within `wait_ms`.
+    pub(crate) async fn signal_until_gone(&self, ids: &[u32], signal: i32, wait_ms: u64) -> bool {
+        let all_done = |st: &State| {
+            ids.iter().all(|id| !st.reg.terminals.get(id).is_some_and(|t| t.is_live() && t.holder.is_some()))
+        };
+        {
+            let st = self.lock();
+            for &id in ids {
+                self.signal(&st, id, signal);
+            }
+        }
+        self.wait_for(Duration::from_millis(wait_ms), all_done).await
     }
 
     /// Ends every link on purpose and waits until each holder confirms.

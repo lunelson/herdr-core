@@ -128,7 +128,8 @@ fn note(t: &Terminal, address: &str, last: &[String], max_bytes: Option<usize>) 
             (_, Some(sig)) => format!("signal {sig}"),
             _ => t.reason.clone().unwrap_or_else(|| "ended".into()),
         };
-        (format!("exited ({how})"), "Read")
+        let error = t.exit_error.as_ref().map(|e| format!("; error: {e}")).unwrap_or_default();
+        (format!("exited ({how}{error})"), "Read")
     };
     let name = t.name.as_ref().or(t.template.as_ref()).map(|n| format!(" {n}")).unwrap_or_default();
     let head = format!("<hc>{address}{name} {what}");
@@ -442,6 +443,21 @@ mod tests {
             note(&r.terminals[&id], "t1", &last, None),
             "<hc>t1 reviewer exited (exit 3). Last lines:\na\nb[201~\tc\nRead: hc read t1</hc>"
         );
+    }
+
+    #[test]
+    fn a_final_exit_note_carries_the_error_it_ended_on() {
+        let mut r = Registry::default();
+        let id = r
+            .create(NewTerminal { name: Some("scout".into()), argv: vec!["x".into()], ..Default::default() }, 0)
+            .unwrap();
+        r.finish(id, Some(1), None, "exited", 1);
+        let t = r.terminals.get_mut(&id).unwrap();
+        t.exit_error = Some("boom".into());
+        assert_eq!(note(t, "t1", &[], None), "<hc>t1 scout exited (exit 1; error: boom). Read: hc read t1</hc>");
+        t.exit_code = None;
+        t.reason = Some("killed".into());
+        assert_eq!(note(t, "t1", &[], None), "<hc>t1 scout exited (killed; error: boom). Read: hc read t1</hc>");
     }
 
     #[test]

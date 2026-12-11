@@ -44,6 +44,11 @@ pub struct Terminal {
     /// died by signal without an exit code), holder_lost (its holder
     /// died), stopped_by_restart (nothing ran it any more after a restart).
     pub reason: Option<String>,
+    /// The error its program was reporting when it finished, for its exit
+    /// note: its status is cleared by then (private).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) exit_error: Option<String>,
     pub created_ms: u64,
     pub finished_ms: Option<u64>,
     /// "exact", or "inexact" after a core crash (older history may be missing).
@@ -67,6 +72,11 @@ pub struct Terminal {
     /// Other 7501 records by id (programs reporting on several things).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub records: BTreeMap<String, crate::status::Status>,
+    /// When each of those records was last updated, by a counter, so the one
+    /// updated longest ago goes first over the limit (private).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(skip)]
+    pub(crate) record_updates: BTreeMap<String, u64>,
     /// Goes up each time the status leaves `working`.
     #[serde(default)]
     pub turn: u64,
@@ -287,6 +297,7 @@ impl Registry {
                 exit_code: None,
                 signal: None,
                 reason: None,
+                exit_error: None,
                 created_ms: now_ms,
                 finished_ms: None,
                 screen: "exact".into(),
@@ -297,6 +308,7 @@ impl Registry {
                 status: None,
                 status_ms: None,
                 records: BTreeMap::new(),
+                record_updates: BTreeMap::new(),
                 turn: 0,
                 first_task_turn: None,
                 reported: false,
@@ -447,6 +459,8 @@ const PRIVATE: &[&str] = &[
     "restart_after_ms",
     "restart_delay_ms",
     "program_started_ms",
+    "record_updates",
+    "exit_error",
 ];
 
 /// A terminal as clients see it (API results, events): its facts, without
@@ -521,6 +535,28 @@ mod tests {
 
     fn new(name: Option<&str>) -> NewTerminal {
         NewTerminal { name: name.map(Into::into), argv: vec!["true".into()], cwd: "/".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn status_bookkeeping_is_saved_never_shown_and_old_records_still_load() {
+        let mut reg = Registry::default();
+        let id = reg.create(new(None), 0).unwrap();
+        let t = reg.terminals.get_mut(&id).unwrap();
+        t.record_updates.insert("sub".into(), 3);
+        t.exit_error = Some("boom".into());
+        let mut saved = serde_json::to_value(&*t).unwrap();
+        assert_eq!(serde_json::from_value::<Terminal>(saved.clone()).unwrap(), *t);
+        let shown = serde_json::to_value(Public(t.clone())).unwrap();
+        assert!(shown.get("record_updates").is_none() && shown.get("exit_error").is_none(), "{shown}");
+        let schema = serde_json::to_value(schemars::schema_for!(Public)).unwrap();
+        assert!(
+            schema["properties"].get("record_updates").is_none() && schema["properties"].get("exit_error").is_none()
+        );
+        let fields = saved.as_object_mut().unwrap();
+        fields.remove("record_updates");
+        fields.remove("exit_error");
+        let old: Terminal = serde_json::from_value(saved).unwrap();
+        assert!(old.record_updates.is_empty() && old.exit_error.is_none());
     }
 
     #[test]

@@ -178,9 +178,30 @@ fn only_a_blocked_errored_or_exited_child_is_a_note() {
     });
     touch(&s, "c");
     wait_until("exit note", || {
-        text(&s, &p).contains(&format!("parent-got:<hc>{kid} reviewer exited (exit 3). Read: hc read {kid}</hc>"))
+        text(&s, &p)
+            .contains(&format!("parent-got:<hc>{kid} reviewer exited (exit 3; error: boom). Read: hc read {kid}</hc>"))
     });
     assert_eq!(text(&s, &p).matches("is blocked").count(), 1, "each piece of news once");
+}
+
+#[test]
+fn an_exit_right_after_an_error_still_tells_the_error() {
+    let s = session();
+    let p = run(&s, &[], "stty -echo; r state=idle; while read -r l; do echo \"parent-got:$l\"; done");
+    let failed = run(&s, &["--parent", &p, "--name", "scout"], "w a; r state=error:msg=Ym9vbQ==; exit 1");
+    let recovered = run(&s, &["--parent", &p], "w b; r state=error:msg=b2xk; r state=done; exit 2");
+    touch(&s, "a");
+    wait_until("exit note with the error", || {
+        text(&s, &p).contains(&format!(
+            "parent-got:<hc>{failed} scout exited (exit 1; error: boom). Read: hc read {failed}</hc>"
+        ))
+    });
+    assert!(get(&s, &failed)["status"].is_null(), "a finished terminal has no status");
+    touch(&s, "b");
+    wait_until("exit note, the old error forgotten", || {
+        text(&s, &p).contains(&format!("parent-got:<hc>{recovered} exited (exit 2). Read: hc read {recovered}</hc>"))
+    });
+    assert!(!text(&s, &p).contains("error: old"), "{}", text(&s, &p));
 }
 
 #[test]

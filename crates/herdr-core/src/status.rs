@@ -107,14 +107,20 @@ pub fn apply(t: &mut Terminal, r: &StatusReport) -> Change {
             let child = format!("{}/", r.id);
             t.records.retain(|id, _| *id != r.id && !id.starts_with(&child));
         }
+        forget_untracked(t);
     } else if r.id.is_empty() {
         t.status = Some(Status::from(r));
     } else {
-        // Over the limit, the record updated longest ago goes (approximated by first id).
+        // Over the limit, the record updated longest ago goes; records saved
+        // before updates were tracked count as oldest.
         if !t.records.contains_key(&r.id) && t.records.len() >= MAX_RECORDS - 1 {
-            let oldest = t.records.keys().next().cloned().expect("non-empty");
+            let updated = |id: &String| t.record_updates.get(id).copied().unwrap_or(0);
+            let oldest = t.records.keys().min_by_key(|id| updated(id)).cloned().expect("non-empty");
             t.records.remove(&oldest);
+            forget_untracked(t);
         }
+        let next = t.record_updates.values().max().map_or(1, |n| n + 1);
+        t.record_updates.insert(r.id.clone(), next);
         t.records.insert(r.id.clone(), Status::from(r));
     }
     stamp(t, was_word);
@@ -132,8 +138,23 @@ pub fn reset(t: &mut Terminal) -> Change {
     let had = t.status.is_some() || !t.records.is_empty();
     t.status = None;
     t.records.clear();
+    t.record_updates.clear();
     stamp(t, was_word);
     Change { status: had, turn_ended: end_turn(t, was_working), ..Default::default() }
+}
+
+fn forget_untracked(t: &mut Terminal) {
+    let records = &t.records;
+    t.record_updates.retain(|id, _| records.contains_key(id));
+}
+
+/// The error the program is reporting as it ends, for its exit note: the
+/// root record's first line, without control characters (the note is typed in).
+pub fn exit_error(t: &Terminal) -> Option<String> {
+    let s = t.status.as_ref().filter(|s| s.state == "error")?;
+    let line: String = s.msg.lines().next()?.chars().filter(|c| !c.is_control()).collect();
+    let line = line.trim_end_matches('.');
+    (!line.trim().is_empty()).then(|| line.chars().take(200).collect())
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -226,6 +247,68 @@ mod tests {
         }
         apply(&mut t, &report("clear", "build"));
         assert_eq!(t.records.keys().collect::<Vec<_>>(), ["buildx", "deploy"]);
+    }
+
+    #[test]
+    fn over_the_limit_the_child_record_updated_longest_ago_goes() {
+        let mut t = terminal();
+        // First in, but last alphabetically: the old first-key rule would keep it.
+        apply(&mut t, &report("working", "zzz"));
+        for i in 0..MAX_RECORDS - 2 {
+            apply(&mut t, &report("working", &format!("c{i:03}")));
+        }
+        assert_eq!(t.records.len(), MAX_RECORDS - 1);
+        apply(&mut t, &report("working", "new"));
+        assert!(!t.records.contains_key("zzz") && t.records.contains_key("c000"), "least recently updated");
+        apply(&mut t, &report("done", "c000")); // an update refreshes it
+        apply(&mut t, &report("working", "newer"));
+        assert!(t.records.contains_key("c000") && !t.records.contains_key("c001"));
+        assert_eq!(t.records.len(), MAX_RECORDS - 1);
+        assert!(t.records.keys().eq(t.record_updates.keys()), "tracked exactly");
+    }
+
+    #[test]
+    fn records_from_before_update_tracking_go_first_and_tracking_follows_clears() {
+        let mut t = terminal();
+        for i in 0..MAX_RECORDS - 1 {
+            t.records.insert(format!("old{i:03}"), Status::from(&report("working", "")));
+        }
+        apply(&mut t, &report("working", "a"));
+        apply(&mut t, &report("working", "b"));
+        assert!(t.records.contains_key("a") && t.records.contains_key("b") && t.records.len() == MAX_RECORDS - 1);
+        assert!(!t.records.contains_key("old000") && !t.records.contains_key("old001"));
+        let tracked = |t: &Terminal| t.record_updates.keys().cloned().collect::<Vec<_>>();
+        apply(&mut t, &report("working", "a/x"));
+        apply(&mut t, &report("clear", "a"));
+        assert_eq!(tracked(&t), ["b"]);
+        apply(&mut t, &report("clear", ""));
+        assert!(t.records.is_empty() && t.record_updates.is_empty());
+        apply(&mut t, &report("working", "c"));
+        reset(&mut t);
+        assert!(t.records.is_empty() && t.record_updates.is_empty());
+    }
+
+    #[test]
+    fn the_exit_error_is_the_live_root_errors_first_line_only() {
+        let mut t = terminal();
+        let error = |msg: &str| StatusReport { message: msg.into(), ..report("error", "") };
+        assert_eq!(exit_error(&t), None, "never said");
+        apply(&mut t, &error("rate limited.\n\x1b[31mmore"));
+        assert_eq!(exit_error(&t).as_deref(), Some("rate limited"));
+        apply(&mut t, &error("bad\x1b]0;x\x07 thing\r"));
+        assert_eq!(exit_error(&t).as_deref(), Some("bad]0;x thing"), "no control characters");
+        apply(&mut t, &error(&"x".repeat(500)));
+        assert_eq!(exit_error(&t).map(|m| m.chars().count()), Some(200));
+        apply(&mut t, &error(""));
+        assert_eq!(exit_error(&t), None, "nothing to say");
+        apply(&mut t, &error("boom"));
+        apply(&mut t, &report("done", ""));
+        assert_eq!(exit_error(&t), None, "an old error");
+        apply(&mut t, &error("boom"));
+        apply(&mut t, &report("clear", ""));
+        assert_eq!(exit_error(&t), None, "cleared");
+        apply(&mut t, &StatusReport { message: "child".into(), ..report("error", "sub") });
+        assert_eq!(exit_error(&t), None, "a child record's error");
     }
 
     #[test]

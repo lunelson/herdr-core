@@ -380,10 +380,14 @@ impl Core {
                 crate::resume::remove_launch(&self.paths.state, resume.launch.take().as_deref());
             }
             t.first_task_turn = None;
+            t.exit_error = crate::status::exit_error(t);
             let change = crate::status::reset(t);
             self.status_changed(st, id, change);
         }
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
+        if let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live()) {
+            t.exit_error = None; // only a final exit's note says it
+        }
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
         let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
         let pending = st.reg.terminals[&id].is_live();

@@ -29,6 +29,16 @@ impl Terminal {
 /// Under what the lost program left on screen, so it isn't taken for something still running.
 const RESTORED: &[u8] = b"\x1b[0m\r\n\x1b[2m-- the program above ended; this is a new shell --\x1b[0m\r\n";
 const RESUMING: &[u8] = b"\x1b[0m\r\n\x1b[2m-- the program above ended; starting it again --\x1b[0m\r\n";
+/// How long a restart waits for its recorded program to be gone before giving up on resuming it.
+const OWNER_EXIT_MS: u64 = 5000;
+
+/// A restarted terminal's recorded program is still running (it exits after the
+/// root it ran under): resuming it now would run it twice, so wait a moment.
+fn owner_lingers(t: &Terminal, now: u64) -> bool {
+    t.reason.as_deref() == Some("restarting")
+        && now < t.restart_after_ms + OWNER_EXIT_MS
+        && t.resume.as_ref().is_some_and(crate::resume::Resume::owner_alive)
+}
 
 impl Core {
     pub(crate) fn spawn_failed(&self, st: &mut crate::runtime::State, id: u32) {
@@ -39,7 +49,11 @@ impl Core {
         t.holder = None;
         t.pid = None;
         if st.killing.contains(&id) || !t.keep || t.reason.as_deref().is_none_or(|r| r == "spawn_pending") {
-            let reason = t.reason.clone().filter(|r| r != "spawn_pending").unwrap_or_else(|| "holder_lost".into());
+            let reason = match t.reason.as_deref() {
+                Some("restarting") => "spawn_failed".into(),
+                Some(r) if r != "spawn_pending" => r.to_string(),
+                _ => "holder_lost".into(),
+            };
             self.record_finish(st, id, proto::Exit { code: None, signal: None }, &reason);
         } else {
             t.schedule_restart(now_ms());
@@ -49,7 +63,7 @@ impl Core {
     }
 
     pub(crate) async fn recover_kept(self: Arc<Self>, startup: bool) {
-        let pending = self.lock().reg.terminals.values().any(|t| t.is_live() && t.keep && t.holder.is_none());
+        let pending = self.lock().reg.terminals.values().any(|t| t.is_live() && t.recovers() && t.holder.is_none());
         if !pending || crate::platform::host_shutdown_in_progress() {
             return;
         }
@@ -78,11 +92,13 @@ impl Core {
         {
             return;
         }
+        let now = now_ms();
         let ids: Vec<u32> = st
             .reg
             .terminals
             .values()
-            .filter(|t| t.is_live() && t.keep && t.holder.is_none() && (startup || t.restart_after_ms <= now_ms()))
+            .filter(|t| t.is_live() && t.recovers() && t.holder.is_none() && (startup || t.restart_after_ms <= now))
+            .filter(|t| !owner_lingers(t, now))
             .map(|t| t.id())
             .collect();
         for id in ids {

@@ -182,6 +182,18 @@ impl Resume {
             .map(|(_, record)| record)
     }
 
+    /// It has an accepted command to start again.
+    pub(crate) fn has_record(&self) -> bool {
+        self.choice().is_some()
+    }
+
+    /// The program its record names still runs: starting it again now would run it twice.
+    pub(crate) fn owner_alive(&self) -> bool {
+        self.choice().is_some_and(|record| {
+            matches!(platform::resume_process(record.owner.pid), ProcessState::Alive(p) if p.identity == record.owner)
+        })
+    }
+
     pub(crate) fn prepare(
         &self,
         state: &std::path::Path,
@@ -244,6 +256,7 @@ impl Core {
         let healthy = |st: &State| {
             !st.stopping
                 && !st.killing.contains(&id)
+                && !st.restarting.contains(&id)
                 && st.link(id).is_some()
                 && !self.restart.load(std::sync::atomic::Ordering::SeqCst)
                 && !platform::host_shutdown_in_progress()
@@ -351,6 +364,23 @@ mod tests {
         assert!(s.choice().is_some());
         s.lost(Some(60_000), 69_999, false);
         assert!(s.choice().is_none());
+    }
+
+    #[test]
+    fn a_requested_restart_keeps_a_rearmed_record_that_a_rapid_loss_would_clear() {
+        let mut reg = crate::terminals::Registry::default();
+        let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], keep: true, ..Default::default() };
+        let id = reg.create(new, 0).unwrap();
+        let mut s = state();
+        set(&mut s, 10, 60, owner(1, 1), &[]);
+        s.rearmed = true;
+        let t = reg.terminals.get_mut(&id).unwrap();
+        (t.resume, t.program_started_ms) = (Some(s), Some(60_000));
+        reg.finish(id, None, Some(9), "restarting", 61_000);
+        assert!(reg.terminals[&id].resume.as_ref().unwrap().has_record());
+        reg.terminals.get_mut(&id).unwrap().program_started_ms = Some(60_000);
+        reg.finish(id, None, Some(9), "signaled", 61_000);
+        assert!(!reg.terminals[&id].resume.as_ref().unwrap().has_record(), "an unasked loss is a crash loop");
     }
 
     #[test]

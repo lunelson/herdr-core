@@ -21,6 +21,7 @@ Terminals
   attach [t]                  put this terminal on it (ctrl+\ detaches)
   read <t>                    print its screen and history
   kill <t>                    end its program
+  restart <t>                 end its program and resume it in place (OSC 7577)
   rm <t>                      remove a finished terminal
   label <t> k=v...            set labels
   keep <t> [--off]            recover lost terminals in place (also run --keep)
@@ -55,7 +56,7 @@ More
   schema                      the API as JSON Schema, for app builders
 
 <t> is an address like t7 or t1b, or a name. In a terminal, attach, read, get,
-kill, rm, wait and interrupt pick one when it's left out.
+kill, restart, rm, wait and interrupt pick one when it's left out.
 Options: --json (default when piped; run and read print text), -V --version,
 --licenses (what hc includes, and their licenses).
 Per command: hc <command> --help
@@ -468,6 +469,21 @@ Options:
       --json           JSON output even in a terminal
       --lines <LINES>  Lines of history above the screen [default: 0]
   -h, --help           Print help
+```
+
+## hc restart
+
+```text
+End a terminal's program and start it again in place from its resume command (OSC 7577)
+
+Usage: hc restart [OPTIONS] [TERMINAL]
+
+Arguments:
+  [TERMINAL]  The terminal: `t7`, a name, or `machine/t7`
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
 ```
 
 ## hc rm

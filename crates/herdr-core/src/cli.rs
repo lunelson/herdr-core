@@ -53,6 +53,8 @@ enum Cmd {
     Get(TerminalParams),
     /// End a terminal's program (hangup, then escalate).
     Kill(TerminalParams),
+    /// End a terminal's program and start it again in place from its resume command (OSC 7577).
+    Restart(TerminalParams),
     /// Remove a finished terminal.
     Rm(TerminalParams),
     /// Set labels (key=value; key= removes).
@@ -485,6 +487,12 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = describe(&r);
             Out { json: r, human }
         }
+        Cmd::Restart(mut p) => {
+            (p.terminal, p.caller) = (pick(p.terminal)?, Some(caller()));
+            let r = call("terminal.restart", to(&p))?;
+            let human = describe(&r);
+            Out { json: r, human }
+        }
         Cmd::Rm(mut p) => {
             p.terminal = pick_finished(p.terminal)?;
             let r = call("terminal.rm", to(&p))?;
@@ -850,6 +858,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("ls", "terminal.list"),
     ("get", "terminal.get"),
     ("kill", "terminal.kill"),
+    ("restart", "terminal.restart"),
     ("rm", "terminal.rm"),
     ("label", "terminal.label"),
     ("keep", "terminal.keep"),

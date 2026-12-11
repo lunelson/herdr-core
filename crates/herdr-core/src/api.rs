@@ -3,6 +3,7 @@
 //! own files.
 
 use crate::holder_proto as proto;
+use crate::reason::Reason;
 use crate::rpc::{RpcError, methods};
 use crate::runtime::{Core, now_ms};
 use crate::terminals::{NewTerminal, Public, Terminal};
@@ -409,11 +410,11 @@ async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError>
             return Err(RpcError::invalid_params("only live terminals can be kept"));
         }
         t.keep = p.keep;
-        let lost = (!p.keep && !t.recovers() && t.holder.is_none())
-            .then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
+        let lost =
+            (!p.keep && !t.recovers() && t.holder.is_none()).then(|| t.reason.clone().unwrap_or(Reason::HolderLost));
         core.emit(&mut st, "keep", id, json!({"keep": p.keep}));
         if let Some(reason) = lost {
-            core.record_finish(&mut st, id, proto::Exit { code: None, signal: None }, &reason);
+            core.record_finish(&mut st, id, proto::Exit { code: None, signal: None }, reason);
             core.changed.notify_waiters();
         }
         core.save(&st);

@@ -6,6 +6,7 @@ use crate::holder_proto::{self as proto, Exit, Goodbye};
 use crate::paths::Paths;
 use crate::paths::{read_state, write_atomic};
 use crate::platform::{self, Stream as UnixStream, signal};
+use crate::reason::Reason;
 use crate::relay::Relay;
 use crate::terminals::Registry;
 use crate::viewers::Viewer;
@@ -213,17 +214,20 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-fn finish_reason(killed: bool, stopping: bool, host_shutdown: bool) -> &'static str {
+fn finish_reason(killed: bool, stopping: bool, host_shutdown: bool) -> Reason {
     if killed {
-        "killed"
+        Reason::Killed
     } else if stopping {
-        "server_stop"
+        Reason::ServerStop
     } else if host_shutdown {
-        "host_shutdown"
+        Reason::HostShutdown
     } else {
-        "exited"
+        Reason::Exited
     }
 }
+
+/// Hangup, then terminate, then kill, each with this long (ms) to take effect.
+const STOP: [(i32, u64); 3] = [(signal::HUP, 500), (signal::TERM, 500), (signal::KILL, 2000)];
 
 impl Core {
     pub fn start(paths: Paths, info: CoreInfo) -> io::Result<Arc<Core>> {
@@ -366,18 +370,19 @@ impl Core {
         self.changed.notify_waiters();
     }
 
-    pub(crate) fn record_finish(&self, st: &mut State, id: u32, exit: Exit, reason: &str) {
+    pub(crate) fn record_finish(&self, st: &mut State, id: u32, exit: Exit, reason: Reason) {
         if !st.reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
             return;
         }
         // A restart that a kill or another kind of end overtook is no restart.
-        let restarting = st.restarting.remove(&id) && reason == "exited";
+        let restarting = st.restarting.remove(&id) && reason == Reason::Exited;
         let reason = if st.killing.remove(&id) {
-            "killed"
+            Reason::Killed
         } else if restarting {
-            "restarting"
-        } else if reason == "exited" && st.reg.terminals[&id].keep && exit.code.is_none() && exit.signal.is_some() {
-            "signaled"
+            Reason::Restarting
+        } else if reason == Reason::Exited && st.reg.terminals[&id].keep && exit.code.is_none() && exit.signal.is_some()
+        {
+            Reason::Signaled
         } else {
             reason
         };
@@ -389,9 +394,9 @@ impl Core {
             let change = crate::status::reset(t);
             self.status_changed(st, id, change);
         }
-        st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
+        st.reg.finish(id, exit.code, exit.signal, reason.clone(), now_ms());
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
-        let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
+        let end = serde_json::json!({"reason": reason.as_str(), "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
         let pending = st.reg.terminals[&id].is_live();
         self.emit(st, if pending { "lost" } else { "finished" }, id, end.clone());
         if pending {
@@ -499,7 +504,7 @@ impl Core {
                     .get(&id)
                     .is_some_and(|t| t.is_live() && (t.holder.is_none() || (t.reason.is_some() && t.pid.is_none())))
                 {
-                    let reason = if st.killing.contains(&id) { "killed" } else { "server_stop" };
+                    let reason = if st.killing.contains(&id) { Reason::Killed } else { Reason::ServerStop };
                     if let Some(link) = st.link(id) {
                         link.send(&proto::json_frame(proto::SIGNAL, id, &proto::Signal { signal: signal::KILL }));
                         link.send(&proto::frame(proto::RELEASE, id, &[]));
@@ -509,15 +514,29 @@ impl Core {
             }
             self.save(&st);
         }
-        for (signal, wait) in [(signal::HUP, 500), (signal::TERM, 500), (signal::KILL, 2000)] {
-            if self.signal_until_gone(ids, signal, wait).await {
-                return;
+        self.stop(ids).await;
+    }
+
+    /// Walks `STOP`; returns whether every program ended.
+    pub(crate) async fn stop(&self, ids: &[u32]) -> bool {
+        for (signal, wait_ms) in STOP {
+            if self.signal_until_gone(ids, signal, wait_ms).await {
+                return true;
             }
         }
+        false
+    }
+
+    /// Something is already ending this terminal's program, or the whole core.
+    pub(crate) fn ending(&self, st: &State, id: u32) -> bool {
+        st.stopping
+            || self.restart.load(std::sync::atomic::Ordering::SeqCst)
+            || st.killing.contains(&id)
+            || st.restarting.contains(&id)
     }
 
     /// Signals each program once; returns whether all have ended within `wait_ms`.
-    pub(crate) async fn signal_until_gone(&self, ids: &[u32], signal: i32, wait_ms: u64) -> bool {
+    async fn signal_until_gone(&self, ids: &[u32], signal: i32, wait_ms: u64) -> bool {
         let all_done = |st: &State| {
             ids.iter().all(|id| !st.reg.terminals.get(id).is_some_and(|t| t.is_live() && t.holder.is_some()))
         };
@@ -651,7 +670,7 @@ impl Core {
         {
             let mut st = self.lock();
             for id in live {
-                self.record_finish(&mut st, id, Exit { code: None, signal: None }, "server_stop");
+                self.record_finish(&mut st, id, Exit { code: None, signal: None }, Reason::ServerStop);
             }
             self.save(&st);
         }

@@ -294,7 +294,10 @@ mod tests {
             let mut st = core.lock();
             core.finish(&mut st, id, Exit { code: Some(1), signal: None });
             assert_eq!(st.reg.terminals[&id].is_live(), !killed);
-            assert_eq!(st.reg.terminals[&id].reason.as_deref(), Some(if killed { "killed" } else { "host_shutdown" }));
+            assert_eq!(
+                st.reg.terminals[&id].reason,
+                Some(if killed { crate::reason::Reason::Killed } else { crate::reason::Reason::HostShutdown })
+            );
         }
         drop(core);
         drop(registration);

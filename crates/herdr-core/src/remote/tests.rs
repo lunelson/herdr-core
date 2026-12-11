@@ -916,7 +916,7 @@ async fn outbound_off_callbacks_mirror_caps_key_grants_and_ssh_peer_protection()
     // Once the child finishes (and has no un-noted news), network migration is allowed.
     {
         let mut st = core.lock();
-        st.reg.finish(child_id, Some(0), None, "exited", 2);
+        st.reg.finish(child_id, Some(0), None, crate::reason::Reason::Exited, 2);
     }
     assert!(peer_joined(&core, &net_conn, &peer_hello), "SSH peer with no line, outbox, or live children can migrate");
 

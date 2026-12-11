@@ -77,7 +77,12 @@ fn resize_drags_serialize_nothing_without_observers_and_only_latest_when_stalled
     assert_eq!(PAINTS.get(), 1, "unchanged grid is not repainted twice");
     // Exit before the writer next wakes must still deliver the final screen.
     core.viewer_resize(&leader, channel, 200, 24);
-    core.record_finish(&mut core.lock(), id, proto::Exit { code: Some(0), signal: None }, "exited");
+    core.record_finish(
+        &mut core.lock(),
+        id,
+        proto::Exit { code: Some(0), signal: None },
+        crate::reason::Reason::Exited,
+    );
     observer.with(|out| {
         let size = out.next_frame().expect("final resize");
         assert_eq!(size[4], wire::RESIZE);

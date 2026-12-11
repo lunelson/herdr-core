@@ -253,14 +253,8 @@ impl Core {
     }
 
     pub(crate) fn reconcile_resume(&self, id: u32) {
-        let healthy = |st: &State| {
-            !st.stopping
-                && !st.killing.contains(&id)
-                && !st.restarting.contains(&id)
-                && st.link(id).is_some()
-                && !self.restart.load(std::sync::atomic::Ordering::SeqCst)
-                && !platform::host_shutdown_in_progress()
-        };
+        let healthy =
+            |st: &State| !self.ending(st, id) && st.link(id).is_some() && !platform::host_shutdown_in_progress();
         let (scope, owners) = {
             let st = self.lock();
             let Some(t) = st.reg.terminals.get(&id).filter(|_| healthy(&st)) else { return };
@@ -301,6 +295,7 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reason::Reason;
     use protocol::{Action, Report};
 
     fn state() -> Resume {
@@ -376,10 +371,10 @@ mod tests {
         s.rearmed = true;
         let t = reg.terminals.get_mut(&id).unwrap();
         (t.resume, t.program_started_ms) = (Some(s), Some(60_000));
-        reg.finish(id, None, Some(9), "restarting", 61_000);
+        reg.finish(id, None, Some(9), Reason::Restarting, 61_000);
         assert!(reg.terminals[&id].resume.as_ref().unwrap().has_record());
         reg.terminals.get_mut(&id).unwrap().program_started_ms = Some(60_000);
-        reg.finish(id, None, Some(9), "signaled", 61_000);
+        reg.finish(id, None, Some(9), Reason::Signaled, 61_000);
         assert!(!reg.terminals[&id].resume.as_ref().unwrap().has_record(), "an unasked loss is a crash loop");
     }
 

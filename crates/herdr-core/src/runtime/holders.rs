@@ -96,7 +96,7 @@ impl Core {
         reg.holder_pids
             .retain(|id, _| disconnected.contains_key(id) || holders.iter().any(|link| &link.instance == id));
         for id in lost {
-            self.record_finish(&mut st, id, Exit { code: None, signal: None }, "stopped_by_restart");
+            self.record_finish(&mut st, id, Exit { code: None, signal: None }, Reason::StoppedByRestart);
         }
         // Whatever lost holders left running, even if a crash cut an earlier
         // cleanup short: sweeping again is harmless.
@@ -104,7 +104,7 @@ impl Core {
             .reg
             .terminals
             .values()
-            .filter(|t| matches!(t.reason.as_deref(), Some("holder_lost" | "stopped_by_restart")));
+            .filter(|t| matches!(t.reason, Some(Reason::HolderLost | Reason::StoppedByRestart)));
         self.sweep_in_background(leftovers.filter_map(|t| t.scope.clone()).collect());
         crate::exec::sweep_leftovers(&self.paths.state);
         crate::put::sweep(&self.paths.state);
@@ -395,7 +395,7 @@ impl Core {
         // Its programs may have outlived it (closing the PTY is only a hangup).
         self.sweep_in_background(theirs.iter().filter_map(|id| st.reg.terminals[id].scope.clone()).collect());
         for id in theirs {
-            self.record_finish(&mut st, id, Exit { code: None, signal: None }, "holder_lost");
+            self.record_finish(&mut st, id, Exit { code: None, signal: None }, Reason::HolderLost);
         }
         if current {
             for (_, tx) in st.pending.drain() {

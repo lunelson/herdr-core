@@ -4,7 +4,9 @@
 # (never handing this shell's environment to a core it has to start).
 set -eu
 cd "$(dirname "$0")/.."
-nice -n 10 cargo build --locked --release
+if [ "${1:-}" != --prebuilt ]; then
+  nice -n 10 cargo build --locked --release
+fi
 bin="${HC_INSTALL_DIR:-$HOME/.local/bin}"
 mkdir -p "$bin"
 if [ "$(uname -s)" = Darwin ]; then

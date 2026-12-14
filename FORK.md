@@ -10,7 +10,7 @@ It's paired with a fork build of the app from the sibling checkout `../herdr-app
 
 ## Branches
 
-- `fork`: `upstream/master` plus the patches below and this file, each its own commit. It tracks `origin/fork` on lunelson/herdr-core; it is rebased onto `upstream/master` by naming that explicitly. Only local builds run from it. Never open a PR from it.
+- `fork`: `upstream/master` plus the patches below and this file, each its own commit. It tracks `origin/fork` on lunelson/herdr-core; it is rebased onto `upstream/master` by naming that explicitly. The primary Mac builds it for both Macs. Never open a PR from it.
 - PR branches (e.g. `fix/display-palette`): cut from `upstream/master`, carrying one patch each. Upstream work happens on branches like these, never on `fork`.
 - `master`: tracks upstream; keep it untouched.
 
@@ -23,10 +23,17 @@ Remotes: `origin` is lunelson/herdr-core, `upstream` is herdrdev/herdr-core. Eve
 | `fix: answer palette queries with the viewer's theme colors (#827)` and `fix: keep the palette when a viewer's display facts change (#827)`: display facts accept `palette`, so programs asking for ANSI colors (OSC 4) get the theme's colors, not libghostty's defaults | issue [herdrdev/herdr-app#827](https://github.com/herdrdev/herdr-app/issues/827); PR [herdrdev/herdr-core#402](https://github.com/herdrdev/herdr-core/pull/402) (`fix/display-palette`) | PR opened 2026-11-24 |
 | `feat(macos): sign local fork builds with Herdr Local Dev certificate`: `scripts/mac-sign` signs local builds with the `Herdr Local Dev` identity (falling back to `-`), and `macos_bundle::verify` accepts it for local installs, keeping macOS TCC requirements stable across rebuilds and draining holders | none (fork-only) | on `fork` only |
 | `feat: add terminal.restart (hc restart) for in-place OSC 7577 restart`: adds explicit in-place restart of a live terminal's program via its OSC 7577 resume record, keeping terminal identity, `restart_env`, and `die_with_parent` children intact | issue [herdrdev/herdr-core#605](https://github.com/herdrdev/herdr-core/issues/605); PR branch `feat/terminal-restart` (PR on hold until the issue is answered) | on `fork` & `origin/feat/terminal-restart` |
-| `feat: guard sends on idle or done with --if settled`: `hc send --if settled` types only if the terminal is `idle` or `done` right before typing; otherwise nothing is typed and it fails with `status_mismatch` (a `blocked` program is refused this way even with `--force`) | none yet; local PR-ready branch `feat/send-if-settled` (`4dfa5dd`, cut from `upstream/master`) | local only: not pushed, no PR; integrated on `fork-hc-substrate` (`37aef89`), not yet on `fork` or installed |
-| `fix: evict the oldest status update and keep final errors in exit notes`: over the OSC 7501 record limit, the record updated longest ago is dropped (not the first by id), and a program's final exit note keeps the error it ended on (`exited (exit 1; error: …)`) | none yet; local PR-ready branch `fix/osc7501-lru-and-exit-note` (`5014842`, cut from `upstream/master`) | local only: not pushed, no PR; integrated on `fork-hc-substrate` (`40ea746`, its unit test adapted to typed end reasons), not yet on `fork` or installed |
+| `feat: guard sends on idle or done with --if settled`: `hc send --if settled` types only if the terminal is `idle` or `done` right before typing; otherwise nothing is typed and it fails with `status_mismatch` (a `blocked` program is refused this way even with `--force`) | none yet; local PR-ready branch `feat/send-if-settled` (`4dfa5dd`, cut from `upstream/master`) | No PR. Integrated on `fork-hc-substrate` (`37aef89`), also on `fork` |
+| `fix: evict the oldest status update and keep final errors in exit notes`: over the OSC 7501 record limit, the record updated longest ago is dropped (not the first by id), and a program's final exit note keeps the error it ended on (`exited (exit 1; error: …)`) | none yet; local PR-ready branch `fix/osc7501-lru-and-exit-note` (`5014842`, cut from `upstream/master`) | No PR. Integrated on `fork-hc-substrate` (`40ea746`, its unit test adapted to typed end reasons), also on `fork` |
+| `build(macos): support paired fork installs` | fork only | Pass `--prebuilt` to `scripts/install-local.sh` to install the packaged binary and restart the core without Cargo. |
 
 Update this table when a patch is added, lands upstream, or is dropped.
+
+## Paired builds
+
+For binary installs use [lunelson/herdr-builds](https://github.com/lunelson/herdr-builds) (private). The primary Mac maintains both `fork` branches. After rebasing, testing and pushing both, run `./herdr-builds/herdr-publish` from their parent directory. Publishing leaves the running app and core alone. The local reinstall steps below are only for updating the primary Mac itself.
+
+On a receiving Apple Silicon Mac, use `herdr-upgrade` for the latest pair or `herdr-upgrade <fork-tag>` for an older pair. No source checkouts are needed. This restarts the core, so ask the owner before running it. Reopen the app afterwards. Keep only the fork app installed and use the same local signing identity on each successive install on that Mac. The installed manifest is in `~/.local/share/herdr-core/fork.json`.
 
 ## Building
 

@@ -432,6 +432,14 @@ pub struct LabelParams {
     pub labels: Vec<Label>,
 }
 
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct ReparentParams {
+    /// The live terminal to move: `t7` or a name, on this core.
+    pub terminal: String,
+    /// Its new parent, a live terminal on this core: it dies with that one (if it dies with a parent at all) and its notes go there.
+    pub parent: String,
+}
+
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct KeepParams {
     /// The terminal: `t7`, a name, or `machine/t7`.

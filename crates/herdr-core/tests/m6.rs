@@ -155,6 +155,49 @@ fn children_end_with_their_parent_unless_they_asked_to_outlive_it() {
 }
 
 #[test]
+fn a_reparented_child_dies_with_its_new_parent_and_notes_it() {
+    let s = session();
+    let old = run(&s, &[], "sleep 100");
+    let heir = run(&s, &[], "stty -echo; r state=idle; while read -r l; do echo \"parent-got:$l\"; done");
+    let watch = run(&s, &["--parent", &old], "w done; exit 3");
+    let sleeper = run(&s, &["--parent", &heir], "sleep 100");
+    let mut conn = s.connect();
+    let r = conn.call(1, "terminal.reparent", json!({"terminal": watch, "parent": heir}));
+    assert_eq!(r["result"]["parent"], heir.as_str(), "{r}");
+    assert_eq!(get(&s, &watch)["parent"], heir.as_str());
+
+    s.json(&["kill", &old]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(get(&s, &watch)["state"], "live", "no longer ends with the old parent");
+    touch(&s, "done");
+    wait_until("exit note, to the new parent", || {
+        text(&s, &heir).contains(&format!("parent-got:<hc>{watch} exited (exit 3). Read: hc read {watch}</hc>"))
+    });
+
+    let other = run(&s, &[], "sleep 100");
+    // `old` is finished: refused, as is anything that isn't one live terminal here.
+    let refused = |conn: &mut Conn, terminal: &str, parent: &str| {
+        conn.call(2, "terminal.reparent", json!({"terminal": terminal, "parent": parent}))["error"]["data"]["kind"]
+            .as_str()
+            .map(String::from)
+    };
+    let cases = [
+        (&sleeper, &old, "finished"),
+        (&old, &other, "finished"),
+        (&sleeper, &"t99".to_string(), "not_found"),
+        (&sleeper, &sleeper, "invalid_params"),
+        (&sleeper, &"vps/t1".to_string(), "invalid_params"),
+    ];
+    for (t, p, kind) in cases {
+        assert_eq!(refused(&mut conn, t, p).as_deref(), Some(kind), "{t} under {p}");
+    }
+    conn.call(3, "terminal.reparent", json!({"terminal": sleeper, "parent": other}));
+    assert_eq!(refused(&mut conn, &other, &sleeper).as_deref(), Some("invalid_params"), "a cycle");
+    s.json(&["kill", &other]);
+    wait_until("dies with its new parent", || get(&s, &sleeper)["state"] == "finished");
+}
+
+#[test]
 fn only_a_blocked_errored_or_exited_child_is_a_note() {
     let s = session();
     let p = run(&s, &[], "stty -echo; r state=idle; while read -r l; do echo \"parent-got:$l\"; done");

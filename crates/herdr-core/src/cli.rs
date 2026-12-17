@@ -897,10 +897,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("machine access", "machine.access"),
     ("machine block", "machine.block"),
 ];
-/// Methods without a command: handshake, opaque document storage, and the
-/// pieces of a put between cores.
+/// Methods without a command: handshake, opaque document storage, the
+/// pieces of a put between cores, and moving a terminal to another parent.
 pub const API_ONLY: &[&str] = &[
     "hello",
+    "terminal.reparent",
     "doc.get",
     "doc.set",
     "terminal.put_begin",

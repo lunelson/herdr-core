@@ -91,7 +91,7 @@ pub struct Terminal {
     pub reported: bool,
     #[serde(default)]
     pub title: String,
-    /// The terminal that started it (`t3`), set once at start.
+    /// The terminal that started it (`t3`), or the one `terminal.reparent` gave it since.
     #[serde(default)]
     pub parent: Option<String>,
     /// Its parent gets notes about it (see `--no-notify`).
@@ -425,6 +425,34 @@ impl Registry {
         Ok(())
     }
 
+    /// Gives live `id` the live `parent` here: from now on it dies with that
+    /// one (if it dies with a parent at all) and its notes go there.
+    pub fn reparent(&mut self, id: u32, parent: u32) -> Result<(), RpcError> {
+        for t in [id, parent] {
+            let t = &self.terminals[&t];
+            if !t.is_live() {
+                return Err(RpcError::new(
+                    "finished",
+                    format!("{} has finished", t.address),
+                    "only live terminals take or change a parent",
+                ));
+            }
+        }
+        let mut up = Some(parent);
+        while let Some(at) = up {
+            if at == id {
+                return Err(RpcError::invalid_params(format!(
+                    "{} is {} or runs under it: a terminal can't be its own ancestor",
+                    address(parent),
+                    address(id)
+                )));
+            }
+            up = self.terminals.get(&at).and_then(|t| t.parent.as_deref()).and_then(parse_id);
+        }
+        self.terminals.get_mut(&id).expect("resolved id").parent = Some(address(parent));
+        Ok(())
+    }
+
     /// Finished terminals past retention, for the caller to remove.
     /// Kept a day after its live parent has seen the result (no live parent:
     /// a day after it finished); kept while a live parent hasn't seen it.
@@ -633,6 +661,26 @@ mod tests {
         r.terminals.get_mut(&child).unwrap().seen = 0;
         r.finish(parent, Some(0), None, crate::reason::Reason::Exited, 0);
         assert!(r.expired(RETAIN_MS + 10).contains(&child));
+    }
+
+    #[test]
+    fn reparent_moves_a_live_terminal_under_another_live_one_but_never_under_itself() {
+        let mut r = Registry::default();
+        let old = r.create(new(None), 0).unwrap();
+        let heir = r.create(new(None), 0).unwrap();
+        let kid = r.create(NewTerminal { parent: Some(address(old)), die_with_parent: true, ..new(None) }, 0).unwrap();
+        let grandkid = r.create(NewTerminal { parent: Some(address(kid)), ..new(None) }, 0).unwrap();
+        r.reparent(kid, heir).unwrap();
+        assert_eq!(r.terminals[&kid].parent.as_deref(), Some(address(heir).as_str()));
+        assert!(r.terminals[&kid].die_with_parent);
+        for (t, p) in [(kid, kid), (kid, grandkid)] {
+            assert_eq!(r.reparent(t, p).unwrap_err().kind, "invalid_params", "a cycle: {t} under {p}");
+        }
+        let gone = r.create(new(None), 0).unwrap();
+        r.finish(gone, Some(0), None, Reason::Exited, 1);
+        assert_eq!(r.reparent(kid, gone).unwrap_err().kind, "finished");
+        assert_eq!(r.reparent(gone, heir).unwrap_err().kind, "finished");
+        assert_eq!(r.terminals[&kid].parent.as_deref(), Some(address(heir).as_str()), "refusals change nothing");
     }
 
     #[test]

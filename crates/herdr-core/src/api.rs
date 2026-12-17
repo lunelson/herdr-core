@@ -143,6 +143,9 @@ methods! { Ctx<'_>;
     "terminal.label" => terminal_label, LabelParams => Public,
         "Set or remove labels (free-form `key=value`, never interpreted).",
         errors ["not_found", "machine_unknown", "invalid_params", "unavailable", "denied"];
+    "terminal.reparent" => terminal_reparent, ReparentParams => Public,
+        "Give a live terminal another live parent on this core: from then on it dies with that one (if it dies with a parent at all) and that one gets its notes. Refuses a parent that is the terminal itself or runs under it.",
+        errors ["not_found", "finished", "invalid_params", "denied"];
     "terminal.read" => terminal_read, ReadParams => ReadResult,
         "The screen plus `lines` of history as text, live or finished.",
         errors ["not_found", "machine_unknown", "denied"];
@@ -195,7 +198,7 @@ methods! { Ctx<'_>;
         "Write an opaque JSON document (at most 1 MiB) if its version still matches. Null deletes the value but retains its version. Persists atomically and emits a doc event.",
         errors ["invalid_params", "conflict", "internal", "machine_unknown", "unavailable", "needs_update", "denied"];
     "events.subscribe" => events_subscribe, SubscribeParams => SubscribeResult,
-        "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
+        "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, parent, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
         errors ["not_found", "machine_unknown"];
     "machine.add" => machine_add, MachineAddParams => crate::machines::Machine,
         "Add another machine: dial it over ssh, check that hc answers there, and keep it under a name.",
@@ -433,6 +436,28 @@ async fn terminal_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcErro
         core.save(&st);
         let labels = serde_json::to_value(&st.reg.terminals[&id].labels).unwrap_or_default();
         core.emit_from(&mut st, "labels", id, json!({"labels": labels}), was.as_ref());
+    }
+    let result = record(core, id).map(Public);
+    core.flush_saved().await?;
+    result
+}
+
+async fn terminal_reparent(core: Ctx<'_>, p: ReparentParams) -> Result<Public, RpcError> {
+    let here = |address: &str| match address.split_once('/') {
+        Some((m, _)) if m != core.info.id && m != core.info.name => Err(RpcError::invalid_params(format!(
+            "{address} is on another machine: a terminal and its new parent must both be here"
+        ))),
+        _ => resolve(core, address),
+    };
+    let (id, parent) = (here(&p.terminal)?, here(&p.parent)?);
+    {
+        let mut st = core.lock();
+        let was = st.reg.terminals.get(&id).cloned();
+        st.reg.reparent(id, parent)?;
+        core.save(&st);
+        core.emit_from(&mut st, "parent", id, json!({"parent": crate::terminals::address(parent)}), was.as_ref());
+        // News it already had that nobody was told about is now the new parent's.
+        let _ = core.jobs.send(crate::notes::Job::Notes(parent));
     }
     let result = record(core, id).map(Public);
     core.flush_saved().await?;

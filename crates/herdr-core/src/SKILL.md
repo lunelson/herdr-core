@@ -16,7 +16,9 @@ of them and take over. Exact flags: `hc <command> --help`.
   current folder when known. On Linux, a local OSC 7 shell report can supply
   the current folder when the OS denies the lookup.
 - **Sub-agent.** An agent you start is your child. Give it one clear job and
-  a clear scope. Children end when you end.
+  a clear scope. Children end when you end, unless the API's
+  `terminal.reparent` hands them to another live terminal first: they then
+  end with that one and its notes go there.
 - **Talking.** You type into a terminal with `hc send`. A child answers you
   with `hc send <your address>`; its message arrives in your input as
   `<hc from="t7 review">...</hc>`. hc also tells you on its own when a child

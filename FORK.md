@@ -10,7 +10,7 @@ It's paired with a fork build of the app from the sibling checkout `../herdr-app
 
 ## Branches
 
-- `fork`: `upstream/master` plus the patches below and this file, each its own commit. It tracks `origin/fork` on lunelson/herdr-core; it is rebased onto `upstream/master` by naming that explicitly. The primary Mac builds it for both Macs. Never open a PR from it.
+- `fork`: the latest upstream release tag plus the patches below and this file, each its own commit. It tracks `origin/fork` on lunelson/herdr-core; it is rebased onto a release tag (`v*`) by naming it explicitly, never onto `upstream/master`, so every build sits on code upstream released. Until the first release after v0.1.23 it still sits on an untagged `upstream/master` commit (`v0.1.23-37-g74d904e`). The primary Mac builds it for both Macs. Never open a PR from it.
 - PR branches (e.g. `fix/display-palette`): cut from `upstream/master`, carrying one patch each. Upstream work happens on branches like these, never on `fork`.
 - `master`: tracks upstream; keep it untouched.
 
@@ -41,15 +41,20 @@ Builds need Zig 0.16 (`crates/ghostty-sys` builds libghostty-vt from `vendor/gho
 
 ## Updating `fork` when upstream moves
 
-1. `git fetch upstream`
-2. `git switch fork && git rebase upstream/master`
-3. If a carried patch has landed upstream, it was squash-merged, so it won't match: the rebase stops with conflicts or empty commits. Drop the carried commit (`git rebase --skip`, or `git rebase -i` and delete it) and update the table above.
-4. Run the narrowest tests the conflicts touched (`cargo test --locked -p herdr-core --test <file>`).
-5. Reinstall: `sh scripts/install-local.sh`. This restarts the user's real core. Running terminals are kept, but ask the user first. Check: `hc --version` reports the new upstream version, `codesign -dvv "$(readlink -f ~/.local/bin/hc)"` says `Authority=Herdr Local Dev` (or `Signature=adhoc` if no local cert exists), and `codesign -d -r - ~/.local/share/herdr-core/active/Herdr\ Core.app` pins `certificate leaf = H"..."` (no `cdhash`).
-6. Then update the app fork, which carries the other half of the patch (`../herdr-app/FORK.md`: core first, then app, and the checks for both).
-7. `git push --force-with-lease origin fork`. After a rebase, `fork` and `origin/fork` have diverged on purpose: don't `git pull`, which would merge the old history back in.
+Move `fork` only when upstream tags a release; commits on `upstream/master` past the latest tag wait for the next one.
 
-Also rebase PR branches on `upstream/master` and push them (`git push --force-with-lease origin <branch>`).
+1. `git fetch upstream --tags`, then `tag=$(git describe --tags --abbrev=0 --match 'v*' upstream/master)`. If `git log --oneline "$(git merge-base fork upstream/master)..$tag"` is empty, there is no new release to move to.
+2. `git switch fork && git rebase --onto "$tag" "$(git merge-base fork upstream/master)"`. The `--onto` form is right whether the old base is behind the tag or ahead of it; a plain `git rebase "$tag"` from a base ahead of the tag would replay untagged upstream commits as fork commits.
+3. Carried patches are written on PR branches cut from `upstream/master`, which can be ahead of the tag. When a patch conflicts with upstream code the tag doesn't have yet, resolve on the release's side and keep only the patch's own change, then regenerate what the tests check (`HC_UPDATE_SCHEMA=1 cargo test --locked -p herdr-core --test m0` for `schema/hc.openrpc.json`). The next tag brings that code back, so the same spots can conflict again the other way: the patch's PR branch shows its `upstream/master` shape.
+4. If a carried patch has landed upstream, it was squash-merged, so it won't match: the rebase stops with conflicts or empty commits. Drop the carried commit (`git rebase --skip`, or `git rebase -i` and delete it) and update the table above.
+5. Run `cargo test --locked`. The whole suite, not just the files the conflicts touched: a resolution can leave a generated file such as the schema stale, and only its own test notices.
+6. Reinstall: `sh scripts/install-local.sh`. This restarts the user's real core. Running terminals are kept, but ask the user first. Check: `hc --version` reports the new upstream version, `codesign -dvv "$(readlink -f ~/.local/bin/hc)"` says `Authority=Herdr Local Dev` (or `Signature=adhoc` if no local cert exists), and `codesign -d -r - ~/.local/share/herdr-core/active/Herdr\ Core.app` pins `certificate leaf = H"..."` (no `cdhash`).
+7. Then update the app fork, which carries the other half of the patch (`../herdr-app/FORK.md`: core first, then app, and the checks for both).
+8. `git push --force-with-lease origin fork`. After a rebase, `fork` and `origin/fork` have diverged on purpose: don't `git pull`, which would merge the old history back in.
+
+To carry an upstream fix before it is released, cherry-pick it onto `fork` (`git cherry-pick -x <sha>`) and add it to the table above as a carried patch; the rebase onto the release that includes it drops it as empty.
+
+PR branches stay on `upstream/master`: rebase them there and push them (`git push --force-with-lease origin <branch>`).
 
 ## Going back to the official core
 
